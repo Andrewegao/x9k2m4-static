@@ -12,6 +12,10 @@ What it does depends on the DEAL_ALERTS_MODE setting (anything else is refused, 
                           one sample alert, "validate only", addressed to a group name no phone ever joins.
   "live"                  Sends. Only inside the GitHub job.
 
+DEAL_ALERTS_SEND_NOW=true, which the job sets only when the owner starts a run by hand and ticks "send now",
+lets today's alert go out from 9:00 AM Eastern instead of 8:00 PM. Nothing else changes: it is still the one
+alert of the day, so the evening run then sends nothing. A scheduled run with it set is refused.
+
 "check" and "live" read the Firebase service-account key (the JSON file's text) from FIREBASE_SERVICE_ACCOUNT.
 The key, the access token and the project name are never printed: this job's log is public.
 
@@ -320,12 +324,12 @@ def plan_lines(result):
     return [{'at': at, 'group': a['group'], 'dealId': a['dealId']} for a in result['alerts']]
 
 
-def make_plan(feed_path, plan_path, now, mode):
+def make_plan(feed_path, plan_path, now, mode, send_now=False):
     feed = deal_alert.load_feed(feed_path)
     # Both logs count: the one in the feed file and the job's own.
     own = read_ledger(feed_path.resolve().parent, now)
     feed = dict(feed, alerts=(feed['alerts'] if isinstance(feed.get('alerts'), list) else []) + own)
-    result = deal_alert.plan(feed, now)
+    result = deal_alert.plan(feed, now, send_now)
     result['clock'] = 'real'
     deal_alert.write_atomic(plan_path, json.dumps(result, indent=2, ensure_ascii=False).encode() + b'\n')
     print('Mode: %s. Planned at %s (%s).' % (mode, result['plannedAt'], result['sendWindow']['eastern']))
@@ -396,7 +400,7 @@ def take_back(repo, feed_path, plan_path, result, groups, clock, sleep):
     return False
 
 
-def live(feed_path, plan_path, key, clock, post, sleep):
+def live(feed_path, plan_path, key, clock, post, sleep, send_now=False):
     repo = feed_path.resolve().parent
     token = None
     result = None
@@ -417,7 +421,7 @@ def live(feed_path, plan_path, key, clock, post, sleep):
             raise SystemExit('The alert log could not be written: %s Nothing was sent.' % e)
         if restored:
             print('Put %d line(s) back into the deals file\'s alert log.' % restored)
-        result = make_plan(feed_path, plan_path, now, 'live')
+        result = make_plan(feed_path, plan_path, now, 'live', send_now)
         if not result['alerts']:
             if not restored or push(repo, feed_path.name, 'Restore deal alert log'):
                 return 0
@@ -466,8 +470,9 @@ def live(feed_path, plan_path, key, clock, post, sleep):
     return 1
 
 
-def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sleep=time.sleep, in_job=None):
+def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sleep=time.sleep, in_job=None, send_now=False):
     """Returns the process exit code. `clock`, `post`, `sleep` and `in_job` are replaced in tests."""
+    send_now = send_now is True
     feed_path, plan_path = Path(feed_path), Path(plan_path)
     if mode not in MODES:
         raise SystemExit('DEAL_ALERTS_MODE must be dry-run, check or live (got something else). Nothing was sent.')
@@ -479,9 +484,9 @@ def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sle
             raise SystemExit('"live" only runs inside the GitHub job. Nothing was sent.')
         if plan_path.resolve().parent == feed_path.resolve().parent or feed_path.resolve().parent in plan_path.resolve().parents:
             raise SystemExit('The plan file must be outside the repository folder. Nothing was sent.')
-        return live(feed_path, plan_path, load_key(key_text), clock, post, sleep)
+        return live(feed_path, plan_path, load_key(key_text), clock, post, sleep, send_now)
     now = clock()
-    result = make_plan(feed_path, plan_path, now, mode)
+    result = make_plan(feed_path, plan_path, now, mode, send_now)
     if not result['alerts']:
         return key_test(key_text, now, post, sleep) if mode == 'check' else 0
     if mode == 'dry-run':
@@ -504,7 +509,10 @@ def main():
     ap.add_argument('--plan', type=Path, required=True, metavar='PLAN.json', help='where to write tonight\'s plan')
     a = ap.parse_args()
     mode = (os.environ.get('DEAL_ALERTS_MODE') or '').strip().lower() or 'dry-run'
-    sys.exit(run(a.feed, a.plan, mode, os.environ.get('FIREBASE_SERVICE_ACCOUNT')))
+    send_now = (os.environ.get('DEAL_ALERTS_SEND_NOW') or '').strip().lower() == 'true'
+    if send_now and os.environ.get('GITHUB_EVENT_NAME') == 'schedule':
+        raise SystemExit('"Send now" is only for a run the owner starts by hand. Nothing was sent.')
+    sys.exit(run(a.feed, a.plan, mode, os.environ.get('FIREBASE_SERVICE_ACCOUNT'), send_now=send_now))
 
 
 if __name__ == '__main__':

@@ -18,6 +18,7 @@ FEED.json is the local, up-to-date copy of verified-deals.json. --now and --sent
 
 When an alert may go out (all decided in US Eastern time):
   - only between 8:00 and 9:30 PM, never on a Sunday (the weekly settlements digest is that evening);
+    a run the owner starts by hand with "send now" may go out from 9:00 AM instead (same day rules);
   - at most once a day, and on at most 3 of any 7 days in a row;
   - never the same deal twice to the same group.
 Which deal: only one every US reader can buy as shown: in the feed, switched on, item plus shipping within
@@ -47,6 +48,7 @@ ALL, WEEKLY = 'deals-all', 'deals-weekly'
 GROUPS = [ALL, WEEKLY] + ['deals-' + c.lower() for c in CATEGORIES]
 EASTERN = ZoneInfo('America/New_York')
 WINDOW_START, WINDOW_END = dt.time(20, 0), dt.time(21, 30)
+EARLY_START = dt.time(9, 0)   # a "send now" run: any time of day from here to WINDOW_END, never at night
 LOG_DAYS = 14
 LOG_LIMIT = 400
 MAX_ALERT_DAYS = 3            # in any 7 days in a row
@@ -288,13 +290,16 @@ def load_feed(path):
     return feed
 
 
-def plan(feed, now):
+def plan(feed, now, send_now=False):
+    """`send_now`: the owner asked for today's alert right away. Only the hours change (from 9:00 AM instead
+    of 8:00 PM); once a day, the Sunday rule and every rule about the deal stay as they are."""
     east = now.astimezone(EASTERN)
     today = east.date()
-    start = dt.datetime.combine(today, WINDOW_START, tzinfo=EASTERN)
+    hours = '9:00 AM–9:30 PM Eastern, send now' if send_now is True else '8:00–9:30 PM Eastern'
+    start = dt.datetime.combine(today, EARLY_START if send_now is True else WINDOW_START, tzinfo=EASTERN)
     end = dt.datetime.combine(today, WINDOW_END, tzinfo=EASTERN)
     out = {'plannedAt': iso(now),
-           'sendWindow': {'eastern': today.strftime('%a %b ') + '%d, 8:00–9:30 PM Eastern' % today.day, 'from': iso(start), 'until': iso(end)},
+           'sendWindow': {'eastern': today.strftime('%a %b ') + '%d, %s' % (today.day, hours), 'from': iso(start), 'until': iso(end)},
            'feedRevision': feed.get('revision'), 'alerts': [], 'skipped': []}
 
     def stop(why):
@@ -307,7 +312,7 @@ def plan(feed, now):
     if east.weekday() == 6:
         return stop('No alert on a Sunday.')
     if not start <= east <= end:
-        return stop('Outside 8:00–9:30 PM Eastern (it is %s Eastern).' % east.strftime('%I:%M %p').lstrip('0'))
+        return stop('Outside %s (it is %s Eastern).' % (hours.split(',')[0], east.strftime('%I:%M %p').lstrip('0')))
     if feed.get('enabled') is not True:
         return stop('The feed is switched off.')
     days = {eastern_day(instant(e['at'])) for e in log}

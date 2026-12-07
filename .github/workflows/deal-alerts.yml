@@ -10,12 +10,20 @@
 #
 # The script only sends between 8:00 and 9:30 PM US Eastern, never on a Sunday, once a day and on at most 3 days
 # in 7. The times below are UTC and cover that window in winter and in summer; a run outside it does nothing.
+#
+# "Send now": a run started by hand (Actions > Deal alerts > Run workflow) with the box ticked may send from
+# 9:00 AM Eastern instead of 8:00 PM. It is still the day's one alert, so the evening run then sends nothing.
 name: Deal alerts
 
 on:
   schedule:
     - cron: '7,37 0-2 * * *'
   workflow_dispatch:
+    inputs:
+      send_now:
+        description: "Send today's alert now instead of this evening (9:00 AM to 9:30 PM Eastern; still one alert a day)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -36,5 +44,6 @@ jobs:
       - name: Plan, log and send
         env:
           DEAL_ALERTS_MODE: ${{ vars.DEAL_ALERTS_MODE }}
+          DEAL_ALERTS_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.send_now == true }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: python3 -I -B alerts/send_deal_alert.py verified-deals.json --plan "$RUNNER_TEMP/deal-alert-plan.json"
