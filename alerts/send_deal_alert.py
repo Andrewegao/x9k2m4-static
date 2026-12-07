@@ -8,6 +8,8 @@ What it does depends on the DEAL_ALERTS_MODE setting (anything else is refused, 
   not set, or "dry-run"   Plans and prints what would be sent. No network, no key.
   "check"                 Also asks Firebase to check every message with its "validate only" switch: the key
                           and the messages are tested end to end, and nothing is delivered to anyone.
+                          When nothing is planned (outside the evening window, say) it still tests the key:
+                          one sample alert, "validate only", addressed to a group name no phone ever joins.
   "live"                  Sends. Only inside the GitHub job.
 
 "check" and "live" read the Firebase service-account key (the JSON file's text) from FIREBASE_SERVICE_ACCOUNT.
@@ -166,6 +168,30 @@ def access_token(key, now, post):
 
 class Refused(Exception):
     """The plan is not exactly what deal_alert.py makes for this moment."""
+
+
+# The app joins only the groups in deal_alert.GROUPS, so nothing sent to this name could reach a phone
+# even if Firebase ignored "validate only".
+KEY_TEST_GROUP = 'deals-keytest'
+
+
+def key_test(key_text, now, post, sleep):
+    """"check" with nothing planned: have Firebase check the key and one sample alert. Returns the exit code.
+
+    The sample is built by deal_alert.message, so its shape is exactly tonight's; only the address differs.
+    """
+    if KEY_TEST_GROUP in deal_alert.GROUPS or not KEY_TEST_GROUP.startswith('deals-'):
+        raise SystemExit('The key test\'s group name is a real group. Nothing was sent.')
+    key = load_key(key_text)
+    sample = {'id': 'key-test', 'title': 'Key test', 'priceCents': 2000, 'referenceCents': 4000, 'referenceBasis': 'list',
+              'expiresAt': deal_alert.iso(now + deal_alert.PUSH_LIFE + deal_alert.EXPIRY_MARGIN)}
+    body, _ = deal_alert.message(deal_alert.ALL, sample, now)
+    names = [KEY_TEST_GROUP + '-' + c for c in deal_alert.cohorts(now)]
+    body['message']['condition'] = ' || '.join("'%s' in topics" % n for n in names)
+    done = send({'alerts': [{'group': 'key test', 'message': body}]}, key, access_token(key, now, post), False, post, sleep)
+    passed = done['sent'] == ['key test'] and not done['noAnswer'] and not done['failed']
+    print('Key test (nothing delivered; addressed to a group no phone is in): %s.' % ('passed' if passed else 'DID NOT PASS'))
+    return 0 if passed else 1
 
 
 def verify(result, now):
@@ -457,7 +483,7 @@ def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sle
     now = clock()
     result = make_plan(feed_path, plan_path, now, mode)
     if not result['alerts']:
-        return 0
+        return key_test(key_text, now, post, sleep) if mode == 'check' else 0
     if mode == 'dry-run':
         print('Dry run: nothing was sent and Firebase was not contacted.')
         return 0
