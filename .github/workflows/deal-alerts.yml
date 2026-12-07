@@ -1,0 +1,40 @@
+# Evening deal alert: picks tonight's deal from verified-deals.json, notes it in the file's alert log, and
+# sends it through Firebase to the reader groups.
+#
+# What it does is set by the repository variable DEAL_ALERTS_MODE (Settings > Secrets and variables > Actions >
+# Variables):
+#   not set, or "dry-run"   only prints what it would send. No key needed, Firebase is not contacted.
+#   "check"                 Firebase checks the key and every message; nothing is delivered to anyone.
+#   "live"                  really sends.
+# "check" and "live" need the secret FIREBASE_SERVICE_ACCOUNT (the Firebase service-account key file's text).
+#
+# The script only sends between 8:00 and 9:30 PM US Eastern, never on a Sunday, once a day and on at most 3 days
+# in 7. The times below are UTC and cover that window in winter and in summer; a run outside it does nothing.
+name: Deal alerts
+
+on:
+  schedule:
+    - cron: '7,37 0-2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deal-alerts
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Plan, log and send
+        env:
+          DEAL_ALERTS_MODE: ${{ vars.DEAL_ALERTS_MODE }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: python3 -I -B alerts/send_deal_alert.py verified-deals.json --plan "$RUNNER_TEMP/deal-alert-plan.json"
