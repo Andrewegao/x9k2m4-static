@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
-CATEGORIES = ['Tech', 'Home', 'Style', 'Beauty', 'Sports', 'Gaming']
+CATEGORIES = ['Tech', 'Home', 'Style', 'Beauty', 'Sports', 'Gaming', 'Kids', 'Health', 'Books', 'Pets']   # the app's list (VerifiedDeal.categories)
 ALL, WEEKLY = 'deals-all', 'deals-weekly'
 GROUPS = [ALL, WEEKLY] + ['deals-' + c.lower() for c in CATEGORIES]
 EASTERN = ZoneInfo('America/New_York')
