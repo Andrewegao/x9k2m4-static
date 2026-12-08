@@ -9,17 +9,25 @@
 # "check" and "live" need the secret FIREBASE_SERVICE_ACCOUNT (the Firebase service-account key file's text).
 #
 # The script only sends between 8:00 and 9:30 PM US Eastern, never on a Sunday, once a day and on at most 3 days
-# in 7. The times below are UTC and cover that window in winter and in summer; a run outside it does nothing.
+# in 7. A run outside those hours does nothing, and so does every run after the one that sent.
+#
+# Start times (UTC): every 10 minutes from 16:03 to 02:53, which is from late morning to the end of the sending
+# hours in US Eastern time, winter and summer. GitHub starts scheduled runs late, sometimes by hours (on Dec 8,
+# 2026 the only one of the evening started at 5:47 AM Eastern). Starting this early and this often means a run
+# that is hours late still lands inside the sending hours.
 #
 # "Send now": a run started by hand (Actions > Deal alerts > Run workflow) with the box ticked may send from
 # 9:00 AM Eastern instead of 8:00 PM. It is still the day's one alert, so the evening run then sends nothing.
 # "Any hour" (with "send now" ticked too) is the owner's own delivery test: the hours are not checked, so it can
 # reach every phone in the groups at night.
+# "Check only" (a run started by hand): Firebase checks the key and the messages, exactly as in "check" mode,
+# whatever DEAL_ALERTS_MODE says. Nothing is delivered to anyone and nothing is written to the alert log.
 name: Deal alerts
 
 on:
   schedule:
-    - cron: '7,37 0-2 * * *'
+    - cron: '3-59/10 16-23 * * *'
+    - cron: '3-59/10 0-2 * * *'
   workflow_dispatch:
     inputs:
       send_now:
@@ -28,6 +36,10 @@ on:
         default: false
       any_hour:
         description: "Owner's test, with send now ticked: ignore the sending hours (alerts every phone in the groups, even at night)"
+        type: boolean
+        default: false
+      check_only:
+        description: "Check only: Firebase checks the key and the messages; nothing is delivered and nothing is logged"
         type: boolean
         default: false
 
@@ -49,7 +61,7 @@ jobs:
 
       - name: Plan, log and send
         env:
-          DEAL_ALERTS_MODE: ${{ vars.DEAL_ALERTS_MODE }}
+          DEAL_ALERTS_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.check_only == true && 'check' || vars.DEAL_ALERTS_MODE }}
           DEAL_ALERTS_SEND_NOW: ${{ github.event_name == 'workflow_dispatch' && inputs.send_now == true }}
           DEAL_ALERTS_ANY_HOUR: ${{ github.event_name == 'workflow_dispatch' && inputs.any_hour == true }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}

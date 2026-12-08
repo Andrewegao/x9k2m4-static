@@ -37,8 +37,10 @@ A group whose send got no clear answer (a timeout, an unknown error) stays logge
 again: a reader may miss an alert, but never gets the same one twice.
 
 Who can receive a message is fixed by deal_alert.py (one "condition" per reader group, this month's and last
-month's names). Before anything goes out, every message is checked against that again here, and a plan that
-names a single device, a plain topic or anything unexpected is refused whole.
+month's names). Each message has an iPhone part and an Android part, which must say the same thing (same
+wording keys and words, same collapse id, the Android time limit ending no later than the iPhone one). Before
+anything goes out, every message is checked against all that again here, and a plan that names a single device,
+a plain topic, or has any part missing, changed or added to, is refused whole.
 """
 import argparse
 import base64
@@ -185,7 +187,8 @@ KEY_TEST_GROUP = 'deals-keytest'
 def key_test(key_text, now, post, sleep):
     """"check" with nothing planned: have Firebase check the key and one sample alert. Returns the exit code.
 
-    The sample is built by deal_alert.message, so its shape is exactly tonight's; only the address differs.
+    The sample is built by deal_alert.message, so its shape is exactly tonight's, iPhone and Android parts
+    alike, and Firebase checks both; only the address differs.
     """
     if KEY_TEST_GROUP in deal_alert.GROUPS or not KEY_TEST_GROUP.startswith('deals-'):
         raise SystemExit('The key test\'s group name is a real group. Nothing was sent.')
@@ -229,8 +232,8 @@ def verify(result, now):
         if not isinstance(body, dict) or set(body) != {'message'} or not isinstance(body['message'], dict):
             refuse('a message of the wrong shape')
         m = body['message']
-        if set(m) != {'condition', 'data', 'apns'}:
-            refuse('a message that names something other than a reader group')
+        if set(m) != {'condition', 'data', 'apns', 'android'}:
+            refuse('a message that names something other than a reader group, or lacks its iPhone or Android part')
         if m['condition'] != deal_alert.condition(group, made) or m['condition'] != deal_alert.condition(group, now):
             refuse('a message that does not go to its own group\'s two months')
         if m['data'] != {'kind': 'deal', 'dealId': deal}:
@@ -246,6 +249,34 @@ def verify(result, now):
             refuse('a message whose text is not the deal alert\'s')
         if not now.timestamp() < expires <= (now + deal_alert.PUSH_LIFE + deal_alert.CLOCK_ALLOWANCE).timestamp():
             refuse('a message whose time limit is wrong')
+        # The Android part: exactly these fields, saying exactly what the iPhone part says.
+        try:
+            collapse = m['apns']['headers']['apns-collapse-id']
+            android = m['android']
+            note = android['notification']
+        except (KeyError, TypeError, IndexError):
+            refuse('a message without its Android part')
+        if type(android) is not dict or set(android) != {'priority', 'ttl', 'collapse_key', 'notification'} or type(note) is not dict \
+                or set(note) != {'title_loc_key', 'body_loc_key', 'body_loc_args', 'channel_id', 'tag'}:
+            refuse('a message whose Android part has a field missing or one too many')
+        if android['priority'] != 'HIGH' or note['channel_id'] != 'deal_alerts' or note['title_loc_key'] != 'deal_alert_title':
+            refuse('a message whose Android part is not a deal alert')
+        day = 'deal-' + made.astimezone(deal_alert.EASTERN).strftime('%Y%m%d')
+        if collapse != day or android['collapse_key'] != day or note['tag'] != day:
+            refuse('a message whose Android part is not the alert of its day')
+        if note['body_loc_key'] not in ('deal_alert_body_percent', 'deal_alert_body_list') or note['body_loc_key'] != alert['loc-key'].lower() \
+                or type(note['body_loc_args']) is not list or note['body_loc_args'] != alert['loc-args']:
+            refuse('a message whose Android text is not its iPhone text')
+        ttl = android['ttl']
+        if not isinstance(ttl, str) or not re.fullmatch(r'[1-9][0-9]{0,5}s', ttl):
+            refuse('a message whose Android time limit is wrong')
+        ttl = int(ttl[:-1])
+        # Whole seconds from the planning time to the iPhone part's limit, never past it, and never longer
+        # than the planner's own limit.
+        if ttl != (dt.datetime.fromtimestamp(expires, dt.timezone.utc) - made) // dt.timedelta(seconds=1) \
+                or made + dt.timedelta(seconds=ttl) > dt.datetime.fromtimestamp(expires, dt.timezone.utc) \
+                or dt.timedelta(seconds=ttl) > deal_alert.PUSH_LIFE:
+            refuse('a message whose Android time limit is wrong')
 
 
 def reason(text):

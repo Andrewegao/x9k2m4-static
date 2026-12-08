@@ -5,7 +5,8 @@ network: sending the planned messages is a separate step the owner does by other
 
   deal_alert.py FEED.json [--out PLAN.json]     plan tonight's alert. Writes PLAN.json (default:
                                                 deal-alert-plan-latest.json beside this script) with one
-                                                ready-to-send Firebase message per reader group.
+                                                ready-to-send Firebase message per reader group
+                                                (one message for iPhones and Android phones alike).
   deal_alert.py FEED.json --record PLAN.json    after that plan was sent: add its alerts to the "alerts" list
                                                 inside FEED.json, dated when the plan was made. Only that list
                                                 changes. The app reads it once FEED.json is committed and pushed
@@ -66,8 +67,12 @@ TEXT_LIMITS = (('title', 80), ('merchant', 40), ('variant', 100))
 MAX_CENTS = 1_000_000
 DEAL_ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 TOPIC = re.compile(r'[a-zA-Z0-9\-_.~%]+')                 # Firebase's rule for a group name
-# For the owner's eyes only. The words a reader sees come from the app's own translations of these keys.
+# For the owner's eyes only. The words a reader sees come from the apps' own translations of these keys: the
+# iPhone app's under these names, the Android app's string resources under the lowercase names (ANDROID_KEYS).
 PREVIEW = {'DEAL_ALERT_BODY_PERCENT': '{0} is {1}, {2} off.', 'DEAL_ALERT_BODY_LIST': '{0} is {1}, {2} off the list price.'}
+TITLE_KEY = 'DEAL_ALERT_TITLE'
+ANDROID_KEYS = {k: k.lower() for k in [TITLE_KEY] + list(PREVIEW)}   # iPhone key -> Android string resource name
+ANDROID_CHANNEL = 'deal_alerts'          # the notification channel the Android app creates for deal alerts
 
 
 def iso(t):
@@ -171,12 +176,16 @@ def condition(group, now):
 
 
 def percent_off(offer):
-    """The whole percent the app's card shows for this offer, so an alert never says more than the card.
+    """The whole percent the app's card shows for this offer ("−20%"), so an alert never says more or less.
 
-    Same arithmetic as the app (VerifiedDeal.discountPercent): rounded down, and at an exact boundary it can
-    land one lower (a true 20% shows as 19%). Use `saves_enough` for the 20% rule itself.
+    Same arithmetic as the card (DealTile.percent): whole cents, integer division, rounded down, so a true 20%
+    is 20 (price 8000 against 10000), never 19 from floating point. 0 when there is no saving, as on the card.
+    `saves_enough` is the 20% rule itself; it agrees with this (a deal passes it exactly when this is >= 20).
     """
-    return int((1 - offer['priceCents'] / offer['referenceCents']) * 100)
+    price, ref = offer['priceCents'], offer['referenceCents']
+    if ref <= 0 or ref <= price:
+        return 0
+    return (ref - price) * 100 // ref
 
 
 def saves_enough(offer):
@@ -263,19 +272,36 @@ def money(cents):
 
 
 def message(group, offer, now):
-    """One complete Firebase (FCM HTTP v1) request body for one group."""
+    """One complete Firebase (FCM HTTP v1) request body for one group: one message that reaches iPhones (its
+    "apns" part) and Android phones (its "android" part) in the group alike.
+
+    Both parts carry the same wording key and the same three words to fill in, the same "deal of the day"
+    collapse id, and end at the same instant: Android's "ttl" counts whole seconds from the planning time
+    (as written in the plan, to the millisecond) to the second the iPhone part's apns-expiration names, rounded
+    down, so it never ends later.
+    """
     key = 'DEAL_ALERT_BODY_PERCENT' if offer['referenceBasis'] == 'previous' else 'DEAL_ALERT_BODY_LIST'
     args = [short_name(offer['title']), money(offer['priceCents']), '%d%%' % percent_off(offer)]
     # Not delivered late: a phone that was off gets nothing once the deal is close to its end.
     until = min(now + PUSH_LIFE, instant(offer['expiresAt']) - EXPIRY_MARGIN)
+    expires = int(until.timestamp())
+    collapse = 'deal-' + now.astimezone(EASTERN).strftime('%Y%m%d')
+    ttl = (dt.datetime.fromtimestamp(expires, dt.timezone.utc) - instant(iso(now))) // dt.timedelta(seconds=1)
     body = {'message': {
         'condition': condition(group, now),
         'data': {'kind': 'deal', 'dealId': offer['id']},
         'apns': {
-            'headers': {'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': str(int(until.timestamp())),
-                        'apns-collapse-id': 'deal-' + now.astimezone(EASTERN).strftime('%Y%m%d')},
-            'payload': {'aps': {'alert': {'title-loc-key': 'DEAL_ALERT_TITLE', 'loc-key': key, 'loc-args': args},
+            'headers': {'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': str(expires),
+                        'apns-collapse-id': collapse},
+            'payload': {'aps': {'alert': {'title-loc-key': TITLE_KEY, 'loc-key': key, 'loc-args': args},
                                 'sound': 'default', 'thread-id': 'freeclaim-deals'}},
+        },
+        'android': {
+            'priority': 'HIGH',
+            'ttl': '%ds' % ttl,
+            'collapse_key': collapse,
+            'notification': {'title_loc_key': ANDROID_KEYS[TITLE_KEY], 'body_loc_key': ANDROID_KEYS[key], 'body_loc_args': list(args),
+                             'channel_id': ANDROID_CHANNEL, 'tag': collapse},
         },
     }}
     return body, PREVIEW[key].format(*args)
