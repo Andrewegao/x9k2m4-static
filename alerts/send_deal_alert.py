@@ -15,6 +15,9 @@ What it does depends on the DEAL_ALERTS_MODE setting (anything else is refused, 
 DEAL_ALERTS_SEND_NOW=true, which the job sets only when the owner starts a run by hand and ticks "send now",
 lets today's alert go out from 9:00 AM Eastern instead of 8:00 PM. Nothing else changes: it is still the one
 alert of the day, so the evening run then sends nothing. A scheduled run with it set is refused.
+DEAL_ALERTS_ANY_HOUR=true, only together with "send now" and only in a run started by hand, is the owner's own
+delivery test: the hours are not checked, so it can reach every phone in the groups at night. Still one alert a
+day, never on a Sunday.
 
 "check" and "live" read the Firebase service-account key (the JSON file's text) from FIREBASE_SERVICE_ACCOUNT.
 The key, the access token and the project name are never printed: this job's log is public.
@@ -324,12 +327,12 @@ def plan_lines(result):
     return [{'at': at, 'group': a['group'], 'dealId': a['dealId']} for a in result['alerts']]
 
 
-def make_plan(feed_path, plan_path, now, mode, send_now=False):
+def make_plan(feed_path, plan_path, now, mode, send_now=False, any_hour=False):
     feed = deal_alert.load_feed(feed_path)
     # Both logs count: the one in the feed file and the job's own.
     own = read_ledger(feed_path.resolve().parent, now)
     feed = dict(feed, alerts=(feed['alerts'] if isinstance(feed.get('alerts'), list) else []) + own)
-    result = deal_alert.plan(feed, now, send_now)
+    result = deal_alert.plan(feed, now, send_now, any_hour)
     result['clock'] = 'real'
     deal_alert.write_atomic(plan_path, json.dumps(result, indent=2, ensure_ascii=False).encode() + b'\n')
     print('Mode: %s. Planned at %s (%s).' % (mode, result['plannedAt'], result['sendWindow']['eastern']))
@@ -400,7 +403,7 @@ def take_back(repo, feed_path, plan_path, result, groups, clock, sleep):
     return False
 
 
-def live(feed_path, plan_path, key, clock, post, sleep, send_now=False):
+def live(feed_path, plan_path, key, clock, post, sleep, send_now=False, any_hour=False):
     repo = feed_path.resolve().parent
     token = None
     result = None
@@ -421,7 +424,7 @@ def live(feed_path, plan_path, key, clock, post, sleep, send_now=False):
             raise SystemExit('The alert log could not be written: %s Nothing was sent.' % e)
         if restored:
             print('Put %d line(s) back into the deals file\'s alert log.' % restored)
-        result = make_plan(feed_path, plan_path, now, 'live', send_now)
+        result = make_plan(feed_path, plan_path, now, 'live', send_now, any_hour)
         if not result['alerts']:
             if not restored or push(repo, feed_path.name, 'Restore deal alert log'):
                 return 0
@@ -470,9 +473,12 @@ def live(feed_path, plan_path, key, clock, post, sleep, send_now=False):
     return 1
 
 
-def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sleep=time.sleep, in_job=None, send_now=False):
+def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sleep=time.sleep, in_job=None, send_now=False,
+        any_hour=False):
     """Returns the process exit code. `clock`, `post`, `sleep` and `in_job` are replaced in tests."""
     send_now = send_now is True
+    if any_hour is not False and not (any_hour is True and send_now):
+        raise SystemExit('"Any hour" only works together with "send now". Nothing was sent.')
     feed_path, plan_path = Path(feed_path), Path(plan_path)
     if mode not in MODES:
         raise SystemExit('DEAL_ALERTS_MODE must be dry-run, check or live (got something else). Nothing was sent.')
@@ -484,9 +490,9 @@ def run(feed_path, plan_path, mode, key_text, clock=utc_now, post=http_post, sle
             raise SystemExit('"live" only runs inside the GitHub job. Nothing was sent.')
         if plan_path.resolve().parent == feed_path.resolve().parent or feed_path.resolve().parent in plan_path.resolve().parents:
             raise SystemExit('The plan file must be outside the repository folder. Nothing was sent.')
-        return live(feed_path, plan_path, load_key(key_text), clock, post, sleep, send_now)
+        return live(feed_path, plan_path, load_key(key_text), clock, post, sleep, send_now, any_hour)
     now = clock()
-    result = make_plan(feed_path, plan_path, now, mode, send_now)
+    result = make_plan(feed_path, plan_path, now, mode, send_now, any_hour)
     if not result['alerts']:
         return key_test(key_text, now, post, sleep) if mode == 'check' else 0
     if mode == 'dry-run':
@@ -512,7 +518,10 @@ def main():
     send_now = (os.environ.get('DEAL_ALERTS_SEND_NOW') or '').strip().lower() == 'true'
     if send_now and os.environ.get('GITHUB_EVENT_NAME') == 'schedule':
         raise SystemExit('"Send now" is only for a run the owner starts by hand. Nothing was sent.')
-    sys.exit(run(a.feed, a.plan, mode, os.environ.get('FIREBASE_SERVICE_ACCOUNT'), send_now=send_now))
+    any_hour = (os.environ.get('DEAL_ALERTS_ANY_HOUR') or '').strip().lower() == 'true'
+    if any_hour and os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch':
+        raise SystemExit('"Any hour" is only for a run the owner starts by hand. Nothing was sent.')
+    sys.exit(run(a.feed, a.plan, mode, os.environ.get('FIREBASE_SERVICE_ACCOUNT'), send_now=send_now, any_hour=any_hour))
 
 
 if __name__ == '__main__':

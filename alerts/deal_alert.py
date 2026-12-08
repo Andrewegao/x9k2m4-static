@@ -49,6 +49,7 @@ GROUPS = [ALL, WEEKLY] + ['deals-' + c.lower() for c in CATEGORIES]
 EASTERN = ZoneInfo('America/New_York')
 WINDOW_START, WINDOW_END = dt.time(20, 0), dt.time(21, 30)
 EARLY_START = dt.time(9, 0)   # a "send now" run: any time of day from here to WINDOW_END, never at night
+#                               (unless the owner also asks for "any hour", their own delivery test)
 LOG_DAYS = 14
 LOG_LIMIT = 400
 MAX_ALERT_DAYS = 3            # in any 7 days in a row
@@ -290,14 +291,18 @@ def load_feed(path):
     return feed
 
 
-def plan(feed, now, send_now=False):
+def plan(feed, now, send_now=False, any_hour=False):
     """`send_now`: the owner asked for today's alert right away. Only the hours change (from 9:00 AM instead
-    of 8:00 PM); once a day, the Sunday rule and every rule about the deal stay as they are."""
+    of 8:00 PM); once a day, the Sunday rule and every rule about the deal stay as they are.
+    `any_hour`, only together with `send_now`: the owner's own test of delivery. The hours are not checked at
+    all, so it can reach every phone in the groups at night; everything else stays as it is."""
     east = now.astimezone(EASTERN)
     today = east.date()
-    hours = '9:00 AM–9:30 PM Eastern, send now' if send_now is True else '8:00–9:30 PM Eastern'
-    start = dt.datetime.combine(today, EARLY_START if send_now is True else WINDOW_START, tzinfo=EASTERN)
-    end = dt.datetime.combine(today, WINDOW_END, tzinfo=EASTERN)
+    early = send_now is True
+    late = early and any_hour is True
+    hours = "any hour, send now, owner's test" if late else '9:00 AM–9:30 PM Eastern, send now' if early else '8:00–9:30 PM Eastern'
+    start = dt.datetime.combine(today, dt.time.min if late else EARLY_START if early else WINDOW_START, tzinfo=EASTERN)
+    end = dt.datetime.combine(today, dt.time.max if late else WINDOW_END, tzinfo=EASTERN)
     out = {'plannedAt': iso(now),
            'sendWindow': {'eastern': today.strftime('%a %b ') + '%d, %s' % (today.day, hours), 'from': iso(start), 'until': iso(end)},
            'feedRevision': feed.get('revision'), 'alerts': [], 'skipped': []}
