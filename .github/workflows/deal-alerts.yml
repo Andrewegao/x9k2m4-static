@@ -9,8 +9,13 @@
 # "check" and "live" need the secret FIREBASE_SERVICE_ACCOUNT (the Firebase service-account key file's text).
 #
 # The script only sends between 8:00 and 9:30 PM US Eastern, never on a Sunday, once a day and on at most 3 days
-# in 7. A run outside those hours does nothing, and so does every run after the one that sent.
+# in 7. A run outside those hours does nothing, and so does every run once tonight's alert has gone to every group.
 #
+# What starts it, two ways on purpose (GitHub's timer alone proved unreliable: on Dec 8, 2026 it started no run
+# for at least 40 minutes after these times were set):
+#   1. every publication of the deals file (a push that changes verified-deals.json on main). The job waits a
+#      few minutes for the new file to reach phones, then plans. The job's own pushes do not start it again.
+#   2. the timer below.
 # Start times (UTC): every 10 minutes from 16:03 to 02:53, which is from late morning to the end of the sending
 # hours in US Eastern time, winter and summer. GitHub starts scheduled runs late, sometimes by hours (on Dec 8,
 # 2026 the only one of the evening started at 5:47 AM Eastern). Starting this early and this often means a run
@@ -25,6 +30,10 @@
 name: Deal alerts
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'verified-deals.json'
   schedule:
     - cron: '3-59/10 16-23 * * *'
     - cron: '3-59/10 0-2 * * *'

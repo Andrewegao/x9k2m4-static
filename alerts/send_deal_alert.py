@@ -35,6 +35,14 @@ batch of deals and could lose the log in it, but never writes alerts/sent-log.js
 both, and a live run puts lines that went missing from FEED.json back.
 A group whose send got no clear answer (a timeout, an unknown error) stays logged as sent and is not tried
 again: a reader may miss an alert, but never gets the same one twice.
+A group whose send definitely failed, and whose line was taken back, is tried again by the next run that
+evening: "once a day" is counted group by group, so that run sends to that group only.
+
+A missed evening is reported, not passed over in silence. A live run that finds no deal to send in the last
+20 minutes of the sending hours (9:10 to 9:30 PM Eastern), on an evening when an alert was allowed and nobody
+has had one today, prints a line starting "NO ALERT TONIGHT:" and ends as a failed run, so GitHub emails the
+owner. The same when the sending hours run out while tonight's alert is still being saved. (Not on a Sunday,
+with the feed switched off, at the 3-day limit, or for a "send now" run; never in dry-run or check mode.)
 
 Who can receive a message is fixed by deal_alert.py (one "condition" per reader group, this month's and last
 month's names). Each message has an iPhone part and an Android part, which must say the same thing (same
@@ -76,6 +84,7 @@ STOP_STATUS = (401, 403, 404)      # the key or the project is wrong: no point t
 SAVE_TRIES = 5
 GIT_TIMEOUT = 45
 LEDGER = Path('alerts')/'sent-log.json'   # the job's own list of what it sent, beside the scripts
+LOUD_LAST = dt.timedelta(minutes=20)      # the end of the sending hours in which a missed evening is reported
 BOT = ['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com']
 
 
@@ -376,6 +385,30 @@ def make_plan(feed_path, plan_path, now, mode, send_now=False, any_hour=False):
     return result
 
 
+def missed(result, now, had_plan=False, send_now=False):
+    """What to say when this run must be reported as a missed evening, or None when it need not be.
+
+    `result` is a plan with nothing in it, made at `now`. `had_plan`: earlier in this same run there was an
+    alert to send, which could not be saved. Decided from the planner's own word for why nothing is planned
+    (`nothing`), never from its wording. Only these two cases are a missed evening:
+      - no deal to send ("no-deal": an alert was allowed tonight and nobody has had one today) with at most
+        LOUD_LAST of the ordinary sending hours left. Earlier in the evening a later run may still find one;
+      - the sending hours ended ("outside") while this run was still trying to save tonight's alert.
+    A "send now" run is the owner's own and is never reported.
+    """
+    if send_now is True or result.get('alerts'):
+        return None
+    why = result.get('nothing')
+    notes = [n for n in result.get('skipped') or [] if isinstance(n, str)]
+    east = now.astimezone(deal_alert.EASTERN)
+    end = dt.datetime.combine(east.date(), deal_alert.WINDOW_END, tzinfo=deal_alert.EASTERN)
+    if why == 'no-deal' and end - LOUD_LAST <= east <= end:
+        return '%s The sending hours end at 9:30 PM Eastern.' % (notes[-1] if notes else 'There is no deal to send.')
+    if why == 'outside' and had_plan is True:
+        return 'The sending hours ended while tonight\'s alert was being saved. It was not sent.'
+    return None
+
+
 # --- the copy of the repository this runs in (live only) ---
 
 def git(repo, *args):
@@ -434,10 +467,22 @@ def take_back(repo, feed_path, plan_path, result, groups, clock, sleep):
     return False
 
 
+def settle_wait(feed_path, now):
+    """Seconds to wait until the deals file is old enough to have reached phones (a few to spare): 5 to 400."""
+    try:
+        made = deal_alert.instant(deal_alert.load_feed(feed_path).get('generatedAt'))
+        left = (made + deal_alert.SETTLE - now).total_seconds() + 5
+    except (SystemExit, ValueError):
+        left = 0
+    return int(min(max(left, 5), 400))
+
+
 def live(feed_path, plan_path, key, clock, post, sleep, send_now=False, any_hour=False):
     repo = feed_path.resolve().parent
     token = None
     result = None
+    settled = False         # this run already waited once for a just-published deals file
+    had_plan = False        # this run had an alert to send (and, if it is planning again, could not save it)
     for attempt in range(1, SAVE_TRIES + 1):
         if attempt > 1:
             sleep(5 * (attempt - 1))
@@ -457,10 +502,24 @@ def live(feed_path, plan_path, key, clock, post, sleep, send_now=False, any_hour
             print('Put %d line(s) back into the deals file\'s alert log.' % restored)
         result = make_plan(feed_path, plan_path, now, 'live', send_now, any_hour)
         if not result['alerts']:
-            if not restored or push(repo, feed_path.name, 'Restore deal alert log'):
-                return 0
-            print('Could not save the alert log to GitHub (try %d of %d).' % (attempt, SAVE_TRIES))
-            continue
+            if restored and not push(repo, feed_path.name, 'Restore deal alert log'):
+                print('Could not save the alert log to GitHub (try %d of %d).' % (attempt, SAVE_TRIES))
+                continue
+            if result.get('nothing') == 'just-published' and not settled:
+                # The deals file is minutes old (its publication may be what started this run). Wait, once,
+                # until phones can see it, then plan again: a later run might start late or not at all.
+                settled = True
+                wait = settle_wait(feed_path, now)
+                print('The deals file was just published: waiting %d seconds, then planning again.' % wait)
+                sleep(wait)
+                continue
+            why = missed(result, now, had_plan, send_now)
+            if why:
+                # A failed run: GitHub tells the owner. Nothing was sent and nothing was logged.
+                print('NO ALERT TONIGHT: ' + why)
+                return 1
+            return 0
+        had_plan = True
         try:
             verify(result, now)
         except Refused as e:

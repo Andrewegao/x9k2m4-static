@@ -20,8 +20,13 @@ FEED.json is the local, up-to-date copy of verified-deals.json. --now and --sent
 When an alert may go out (all decided in US Eastern time):
   - only between 8:00 and 9:30 PM, never on a Sunday (the weekly settlements digest is that evening);
     a run the owner starts by hand with "send now" may go out from 9:00 AM instead (same day rules);
-  - at most once a day, and on at most 3 of any 7 days in a row;
-  - never the same deal twice to the same group.
+  - at most once a day to any one group, and on at most 3 of any 7 days in a row. "Once a day" is counted per
+    group: if a group's send failed and was taken back out of the log, a later run the same evening may still
+    send to that group, and only to it;
+  - never the same deal twice to the same group;
+  - not in the first 6 minutes after the deals file was made: phones read it through a cache that can still
+    hand out the file before it, and a tapped alert must find its deal. The next run sends. (Not applied in the
+    last 12 minutes of the sending hours, or to a "send now" run.)
 Which deal: only one every US reader can buy as shown: in the feed, switched on, item plus shipping within
 $200, at least $10 and 20% under its reference price, with a photo, and still valid for 2 more hours. The
 feed's own quality score (the curated order) ranks them, then the bigger percent off.
@@ -61,6 +66,10 @@ MIN_LIFE = dt.timedelta(hours=2)
 PUSH_LIFE = dt.timedelta(hours=3)
 EXPIRY_MARGIN = dt.timedelta(minutes=30)
 CLOCK_ALLOWANCE = dt.timedelta(minutes=5)
+SETTLE = dt.timedelta(minutes=6)          # a deals file younger than this may not have reached every phone yet
+SETTLE_UNTIL = dt.timedelta(minutes=12)   # ...unless the sending hours end within this: then it goes out anyway
+# plan()'s "nothing" word: why nothing is planned, for the sender (which reports a missed evening).
+NOTHING = ('sunday', 'outside', 'switched-off', 'sent-today', 'limit', 'just-published', 'no-deal')
 IMAGE_HOSTS = {'cdn.shopify.com', 'm.media-amazon.com'}   # the hosts the app will draw a photo from
 PRODUCT_LINK = re.compile(r'/dp/[A-Z0-9]{10}/?')          # what the app accepts for www.amazon.com
 TEXT_LIMITS = (('title', 80), ('merchant', 40), ('variant', 100))
@@ -321,7 +330,11 @@ def plan(feed, now, send_now=False, any_hour=False):
     """`send_now`: the owner asked for today's alert right away. Only the hours change (from 9:00 AM instead
     of 8:00 PM); once a day, the Sunday rule and every rule about the deal stay as they are.
     `any_hour`, only together with `send_now`: the owner's own test of delivery. The hours are not checked at
-    all, so it can reach every phone in the groups at night; everything else stays as it is."""
+    all, so it can reach every phone in the groups at night; everything else stays as it is.
+
+    The result's "nothing" is None when something is planned, else one word from NOTHING saying why not.
+    "no-deal" means: an evening on which an alert was allowed, nobody has had one today, and there is no deal
+    to send (the sender reports that as a missed evening when the sending hours are about to end)."""
     east = now.astimezone(EASTERN)
     today = east.date()
     early = send_now is True
@@ -331,27 +344,43 @@ def plan(feed, now, send_now=False, any_hour=False):
     end = dt.datetime.combine(today, dt.time.max if late else WINDOW_END, tzinfo=EASTERN)
     out = {'plannedAt': iso(now),
            'sendWindow': {'eastern': today.strftime('%a %b ') + '%d, %s' % (today.day, hours), 'from': iso(start), 'until': iso(end)},
-           'feedRevision': feed.get('revision'), 'alerts': [], 'skipped': []}
+           'feedRevision': feed.get('revision'), 'alerts': [], 'skipped': [], 'nothing': None}
 
-    def stop(why):
+    def stop(why, word):
         out['skipped'].append(why)
+        out['nothing'] = word
         return out
 
     log, old, bad = clean_alerts(feed.get('alerts'), now)
     if bad:
         out['skipped'].append('%d unreadable line(s) in the alert log were ignored' % bad)
     if east.weekday() == 6:
-        return stop('No alert on a Sunday.')
+        return stop('No alert on a Sunday.', 'sunday')
     if not start <= east <= end:
-        return stop('Outside %s (it is %s Eastern).' % (hours.split(',')[0], east.strftime('%I:%M %p').lstrip('0')))
+        return stop('Outside %s (it is %s Eastern).' % (hours.split(',')[0], east.strftime('%I:%M %p').lstrip('0')), 'outside')
     if feed.get('enabled') is not True:
-        return stop('The feed is switched off.')
+        return stop('The feed is switched off.', 'switched-off')
     days = {eastern_day(instant(e['at'])) for e in log}
-    if today in days:
-        return stop('An alert already went out today.')
-    recent = sorted(d for d in days if 0 <= (today - d).days <= 6)
-    if len(recent) >= MAX_ALERT_DAYS:
-        return stop('Already %d alert days in the last 7 (%s); the limit is %d.' % (len(recent), ', '.join(d.strftime('%a %b ') + str(d.day) for d in recent), MAX_ALERT_DAYS))
+    # Once a day, group by group: a group with a line dated today is done. A group without one (its send failed
+    # and its line was taken back) may still get today's alert from a later run.
+    done = {e['group'] for e in log if eastern_day(instant(e['at'])) == today}
+    if all(g in done for g in GROUPS):
+        return stop('An alert already went out today.', 'sent-today')
+    # Today is not counted here: when some groups already have today's alert, today is one of the three days.
+    earlier = sorted(d for d in days if 1 <= (today - d).days <= 6)
+    if len(earlier) >= MAX_ALERT_DAYS:
+        return stop('Already %d alert days in the last 7 (%s); the limit is %d.' % (len(earlier), ', '.join(d.strftime('%a %b ') + str(d.day) for d in earlier), MAX_ALERT_DAYS), 'limit')
+    weekly_days = [d for d in sorted(eastern_day(instant(e['at'])) for e in log if e['group'] == WEEKLY) if 0 <= (today - d).days <= 6]
+    # The groups still waiting for today's alert (the weekly group only when its 7 days are over).
+    waiting = [g for g in GROUPS if g not in done and not (g == WEEKLY and weekly_days)]
+    if not early:
+        try:
+            made = instant(feed.get('generatedAt'))
+        except ValueError:
+            made = None
+        # A file this new may not be what phones get yet; the next run, minutes from now, sends.
+        if made is not None and dt.timedelta(0) <= now - made < SETTLE and end - now >= SETTLE_UNTIL:
+            return stop('The deals file was published minutes ago; the next run sends, once phones can see it.', 'just-published')
 
     reasons, fit, ids = {}, [], set()
     for offer in feed['offers']:
@@ -364,7 +393,12 @@ def plan(feed, now, send_now=False, any_hour=False):
         ids.add(offer['id'])
         fit.append(offer)
     if not fit:
-        return stop('No deal qualifies tonight: ' + (', '.join('%d %s' % (n, w) for w, n in sorted(reasons.items())) or 'the feed has no offers') + '.')
+        none = 'No deal qualifies tonight: ' + (', '.join('%d %s' % (n, w) for w, n in sorted(reasons.items())) or 'the feed has no offers') + '.'
+        if not done:
+            return stop(none, 'no-deal')
+        if waiting:
+            out['skipped'].append('Still without today\'s alert: %s. %s' % (', '.join(waiting), none))
+        return stop('An alert already went out today.', 'sent-today')
     ranked = sorted(fit, key=lambda o: (-o['quality'], -percent_off(o), o['id']))
     sent = {g: {e['dealId'] for e in log if e['group'] == g} for g in GROUPS}
 
@@ -376,12 +410,13 @@ def plan(feed, now, send_now=False, any_hour=False):
         out['alerts'].append({'group': group, 'dealId': offer['id'], 'title': offer['title'], 'why': why, 'preview': text, 'message': body})
 
     for group in GROUPS:
+        if group in done:
+            continue            # it has today's alert: never a second one the same day
         if group == ALL:
             offer, why = pick(group, ranked), 'overall best'
         elif group == WEEKLY:
-            last = [d for d in sorted(eastern_day(instant(e['at'])) for e in log if e['group'] == WEEKLY) if 0 <= (today - d).days <= 6]
-            if last:
-                out['skipped'].append('%s: its one alert in 7 days went out %s.' % (group, last[-1].strftime('%a %b ') + str(last[-1].day)))
+            if weekly_days:
+                out['skipped'].append('%s: its one alert in 7 days went out %s.' % (group, weekly_days[-1].strftime('%a %b ') + str(weekly_days[-1].day)))
                 continue
             offer, why = pick(group, ranked), 'overall best'
         else:
@@ -397,6 +432,11 @@ def plan(feed, now, send_now=False, any_hour=False):
         # After this the evening window is over, or a message would already be past its own delivery limit.
         limit = min(int(a['message']['message']['apns']['headers']['apns-expiration']) for a in out['alerts'])
         out['sendBy'] = iso(min(end, dt.datetime.fromtimestamp(limit, dt.timezone.utc)))
+    elif done:
+        out['skipped'].append('An alert already went out today.')
+        out['nothing'] = 'sent-today'
+    else:
+        out['nothing'] = 'no-deal'      # deals qualify, but every group has already had each of them
     return out
 
 
