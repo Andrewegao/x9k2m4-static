@@ -1,15 +1,4 @@
 {"alerts": [
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-all","dealId":"amazon-B018UQ5AMS"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-tech","dealId":"amazon-B0D6WD2QSQ"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-home","dealId":"amazon-B018UQ5AMS"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-style","dealId":"amazon-B0DPMCH6GB"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-beauty","dealId":"amazon-B0GS8BWDZ3"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-sports","dealId":"amazon-B07G2MTKHJ"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-gaming","dealId":"amazon-B018UQ5AMS"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-kids","dealId":"amazon-B0CSFBGQJP"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-health","dealId":"amazon-B0CM438KZS"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-books","dealId":"amazon-1637315929"},
-{"at":"2026-12-17T01:55:00.637Z","group":"deals-pets","dealId":"amazon-B0CG2VS5FD"},
 {"at":"2026-12-19T02:02:02.580Z","group":"deals-all","dealId":"amazon-B01N45U4P6"},
 {"at":"2026-12-19T02:02:02.580Z","group":"deals-tech","dealId":"amazon-B09ZXH7TWC"},
 {"at":"2026-12-19T02:02:02.580Z","group":"deals-home","dealId":"amazon-B01N45U4P6"},
@@ -77,5 +66,16 @@
 {"at":"2026-12-31T01:12:21.280Z","group":"deals-kids","dealId":"amazon-B0G5PL1911"},
 {"at":"2026-12-31T01:12:21.280Z","group":"deals-health","dealId":"amazon-B0B5HT9TSK"},
 {"at":"2026-12-31T01:12:21.280Z","group":"deals-books","dealId":"amazon-1339043459"},
-{"at":"2026-12-31T01:12:21.280Z","group":"deals-pets","dealId":"amazon-B07K8RH2C2"}
+{"at":"2026-12-31T01:12:21.280Z","group":"deals-pets","dealId":"amazon-B07K8RH2C2"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-all","dealId":"amazon-B0D1DHY12C"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-tech","dealId":"amazon-B0GDQW8GQX"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-home","dealId":"amazon-B0D1DHY12C"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-style","dealId":"amazon-B08F511NL1"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-beauty","dealId":"amazon-B01EKUBU5Y"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-sports","dealId":"amazon-B0D6RPYT1S"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-gaming","dealId":"amazon-B0D1DHY12C"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-kids","dealId":"amazon-B0C7CZFN37"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-health","dealId":"amazon-B000GIQS0W"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-books","dealId":"amazon-149644826X"},
+{"at":"2027-01-02T01:57:03.855Z","group":"deals-pets","dealId":"amazon-B0FWCM3MPB"}
 ]}
